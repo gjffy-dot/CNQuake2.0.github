@@ -1,0 +1,1984 @@
+const version = "v0.02";
+
+// 时间同步相关变量
+let nowCNtimeStamp = {
+    CST: Date.now(),  // 当前中国标准时间
+    ndDelta: 0        // 与服务器的时间偏差
+};
+let fastIntervalId = null;
+let hasSwitched = false;
+let isPageVisible = true;
+let pingTime = 0;      // 发送ping的时间
+let networkRTT = 0;     // 网络延迟
+
+// 全局页面可见性监听器，合并时间同步和预警倒计时逻辑
+document.addEventListener("visibilitychange", () => {
+    isPageVisible = !document.hidden;
+    console.log("[时间同步] 页面可见性:", isPageVisible);
+
+    // 预警倒计时恢复逻辑：当页面从后台回到前台时重新计算倒计时
+    if (document.visibilityState === "visible" && eewBounds) {
+        if (!hasExecuted) {
+            console.log("[预警是否在前台] 回到了前台，重新计算倒计时");
+            hasExecuted = true;
+        } else {
+            console.log("[预警是否在前台] 在前台(忽略了)")
+        }
+    } else {
+        console.log("[预警是否在前台] 不在前台(在后台)");
+        hasExecuted = false;
+    }
+});
+
+document.addEventListener("keydown", function (event) {
+    // 禁用/放宽F12和Ctrl+Shift+I以及其他常见的调试快捷键
+    if (
+        event.key === "F12" ||
+        (event.ctrlKey && event.shiftKey && (event.key === "I" || event.key === "C" || event.key === "J"))
+    ) {
+        // event.preventDefault();
+        toastr.warning("开发者模式已打开，请自重");
+    }
+});
+
+async function isMobile() {
+    const loadScript = async (src) => {
+        return new Promise((resolve, reject) => {
+            let script = document.createElement("script");
+            script.src = src;
+            script.onload = resolve;
+            script.onerror = reject;
+            document.body.append(script);
+        });
+    }
+    const isMobile1 = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+    if (isMobile1) {
+        try {
+            await loadScript("https://cdn.jsdelivr.net/npm/eruda");
+            eruda.init();
+        } catch (error) {
+            try {
+                await loadScript("https://eruda.liriliri.io/eruda.js");
+                eruda.init();
+            } catch (fallbackError) {
+                console.error("[添加eruda控制台] 脚本加载错误 =>", error, fallbackError);
+            }
+        }
+    }
+    return isMobile1;
+}
+
+isMobile().then(isMobile1 => {
+    if (!isMobile1) document.addEventListener("contextmenu", event => event.preventDefault());
+});
+$("#vsiontext").text(version);
+let homeLat = localStorage.getItem("latitude");
+let homeLon = localStorage.getItem("longitude");
+let homeLocte = localStorage.getItem("location");
+
+if (!homeLat || !homeLon || !homeLocte) {
+    homeLat = "31.08";
+    homeLon = "104.38";
+    homeLocte = "德阳市旌阳区";
+    console.warn("[经纬度判定] 未设置设置,已默认");
+    toastr.info("请到设置中填写您所在地地名及经纬度信息，否则默认为德阳市旌阳区")
+}
+
+// 显示自定义通知
+function showCustomNotification(title, message) {
+    // 检查浏览器是否支持Notification API
+    if ("Notification" in window) {
+        // 请求通知权限
+        Notification.requestPermission().then(permission => {
+            // 如果用户授予了权限
+            if (permission === "granted") {
+                // 直接显示通知
+                new Notification(title, {
+                    body: message,
+                    icon: "./img/icon512.png",
+                    data: {
+                        url: "./"
+                    }
+                });
+            } else {
+                console.log("[通知显示] 用户拒绝了通知权限。");
+            }
+        }).catch(error => {
+            console.error("[通知显示] 请求通知权限时发生错误：", error);
+        });
+    }
+}
+
+const intColor = {
+    "1": {
+        color: "white",
+        backgroundColor: "#9e9e9e",
+        oright: "#cecece",
+    },
+    "2": {
+        color: "black",
+        backgroundColor: "#9dc3e6",
+        oright: "#5299db",
+    },
+    "3": {
+        color: "white",
+        backgroundColor: "#009cf4",
+        oright: "#026fae",
+    },
+    "4": {
+        color: "white",
+        backgroundColor: "#115ff1",
+        oright: "#0344bb",
+    },
+    "5": {
+        color: "white",
+        backgroundColor: "#46bc67",
+        oright: "#308c4a"
+    },
+    "6": {
+        color: "black",
+        backgroundColor: "#ffc33f",
+        oright: "#ca8f0f"
+    },
+    "7": {
+        color: "white",
+        backgroundColor: "#ff8400",
+        oright: "#b05d05",
+    },
+    "8": {
+        color: "white",
+        backgroundColor: "#fa5151",
+        oright: "#d64a4a",
+    },
+    "9": {
+        color: "white",
+        backgroundColor: "#ff5b27",
+        oright: "#c2370d",
+    },
+    "10": {
+        color: "white",
+        backgroundColor: "#fe0007",
+        oright: "#b50309"
+    },
+    "11": {
+        color: "white",
+        backgroundColor: "#c10004",
+        oright: "#f70007"
+    },
+    "12": {
+        color: "black",
+        backgroundColor: "#fd00bd",
+        oright: "#ab0281"
+    }
+};
+
+//初始化地图
+const map = new TMap.Map("map", {
+    center: new TMap.LatLng(37.093496518166944, 107.79942839007867), //设置中心点坐标
+    zoom: 4,
+    mapStyleId: "style2"
+});
+
+// 卫星图
+const imageTileLayer = new TMap.ImageTileLayer({
+    getTileUrl: function (x, y, z) {
+        return "https://bgn1.gpstool.com/maps/vt?lyrs=s&v=982&gl=cn&x=" + x + "&y=" + y + "&z=" + z;
+    },
+    tileSize: 256,
+    minZoom: 10,
+    maxZoom: 20,
+    visible: true,
+    zIndex: 0,
+    opacity: 0.95,
+    map: map,
+});
+
+// 获取数据的函数
+async function fetchWeatherData() {
+    try {
+        const response = await fetch("https://api.rainviewer.com/public/weather-maps.json");
+        const data = await response.json();
+
+        if (!data.radar || !data.radar.past || data.radar.past.length === 0) {
+            console.error("[rainviewer] API响应中没有雷达数据:", data);
+            return null;
+        }
+
+        // 从 radar.past 中获取最新的时间戳数据
+        const latestRadarData = data.radar.past.reduce((latest, current) => {
+            return (current.time > latest.time) ? current : latest;
+        });
+
+        // 返回最新的时间戳和host信息
+        return {
+            timestamp: latestRadarData.time,
+            host: data.host,
+            path: latestRadarData.path
+        };
+    } catch (error) {
+        console.error("[rainviewer] 获取天气数据时出错 =>", error);
+        return null;
+    }
+}
+
+let rainviewerLayer;
+// 创建图层的函数
+async function createImageTileLayer() {
+    const weatherData = await fetchWeatherData();
+
+    if (weatherData) {
+        if (rainviewerLayer) {
+            rainviewerLayer.destroy();
+            rainviewerLayer = null;
+        }
+        // 创建新的图层
+        rainviewerLayer = new TMap.ImageTileLayer({
+            getTileUrl: function (x, y, z) {
+                // 使用API返回的host和path构建URL
+                // color=2 是 Universal Blue（唯一可用的配色方案）
+                // options=1_1 表示平滑+显示雪
+                return `${weatherData.host}${weatherData.path}/512/${z}/${x}/${y}/2/1_1.png`;
+            },
+            tileSize: 256,
+            minZoom: 0,
+            maxZoom: 7, // API变更：最大缩放级别改为7
+            visible: true,
+            zIndex: 0,
+            opacity: 0.35,
+            map: map,
+        });
+        console.log("[创建天气图层] 成功，时间戳:", weatherData.timestamp);
+    } else {
+        console.error("[创建天气图层] 无法获取最新的时间戳。");
+    }
+}
+
+// 调用函数以创建图层
+createImageTileLayer();
+// 每 2 分钟更新一次图层
+setInterval(createImageTileLayer, 120000); // 2分钟
+
+const cencstyle = {
+    "cencStyle1": new TMap.MarkerStyle({
+        "width": 40,
+        "height": 40,
+        "anchor": {
+            x: 20,
+            y: 20
+        },
+        "src": "./img/history0.png"
+    }),
+    "cencStyle2": new TMap.MarkerStyle({
+        "width": 35,
+        "height": 35,
+        "anchor": {
+            x: 17.5,
+            y: 17.5
+        },
+        "src": "./img/history1.png"
+    }),
+    "cencStyle3": new TMap.MarkerStyle({
+        "width": 30,
+        "height": 30,
+        "anchor": {
+            x: 15,
+            y: 15
+        },
+        "src": "./img/historyF.png"
+    }),
+    "cencStyle": new TMap.MarkerStyle({
+        "width": 25,
+        "height": 25,
+        "anchor": {
+            x: 12.5,
+            y: 12.5
+        },
+        "src": "./img/historyT.png"
+    }),
+}
+
+const psWaveStyles = {
+    ["pWave"]: new TMap.CircleStyle({
+        "color": "rgba(41,91,255,0.16)",
+        "showBorder": true,
+        "borderColor": "rgba(41,91,255,1)",
+        "borderWidth": 3,
+    }),
+    ["sWave"]: new TMap.CircleStyle({
+        "color": "rgba(255, 165, 0, 0.16)",
+        "showBorder": true,
+        "borderColor": "rgba(255, 165, 0, 1)",
+        "borderWidth": 3,
+    }),
+    ["sWaveX"]: new TMap.CircleStyle({
+        "color": "rgba(255,0,0,0.16)",
+        "showBorder": true,
+        "borderColor": "rgba(255,0,0,1)",
+        "borderWidth": 3,
+    }),
+}
+
+const converter = OpenCC.Converter({
+    from: "tw",
+    to: "cn"
+});
+let cencmd51, S波倒计时, oneAudio = false,
+    spokenEventIds = new Set(), // 记录已播报的事件ID，避免重复播报
+    CurrentTime, 更新秒数, cencMarkers = null,
+    maxIntmarker = null,
+    dingWern = false,
+    eewBounds = false,
+    scSta = false,
+    twSta = false,
+    marker = null,
+    epicenteral = null,
+    homeMarker = null,
+    psWaveCircle = null,
+    currentClickHandler = null,
+    cencPopups = [],
+    audioCENC = new Audio("./audio/CENC update.wav"),
+    timeCs = true,
+    currentTimestamp = Date.now();
+const warnJPcenters = ["台湾付近", "与那国島近海", "石垣島北西沖", "石垣島南方沖", "西表島付近", "石垣島近海", "宮古島近海"];
+
+class HEQC {
+    static SLOPE = [0.23335281, 0.23347212, 0.23335606, 0.23335613, 0.23335539, 0.23335367, 0.23335291];
+    static INTERCEPT = [8.567052, 7.5333714, 6.667651, 8.562906, 7.877903, 7.191011, 6.5055184];
+    static ARRAY = [
+        [
+            0.0, 22.264, 44.527, 66.79, 89.053, 111.314, 133.573, 155.832, 178.088, 200.342, 222.594,
+            244.842, 267.088, 289.331, 311.57, 333.806, 356.037, 378.264, 400.486, 422.704, 444.916, 467.123,
+            489.324, 511.519, 533.708, 555.891, 578.066, 600.235, 622.396, 644.55, 666.696, 688.834, 710.963,
+            733.084, 755.196, 777.299, 799.392, 821.475, 843.548, 865.612, 887.664, 909.706, 931.737,
+            953.756, 975.764, 997.759, 1019.743, 1041.714, 1063.673, 1085.618, 1107.551, 1129.469, 1151.375,
+            1173.266, 1195.142, 1217.005, 1238.852, 1260.684, 1282.501, 1304.302, 1326.088, 1347.857, 1369.61,
+            1391.346, 1413.065, 1434.767, 1456.452, 1478.118, 1499.767, 1521.397, 1543.009, 1564.602,
+            1586.176, 1607.731, 1629.266, 1650.782, 1672.277, 1693.751, 1715.206, 1736.639, 1758.051,
+            1779.442, 1800.811, 1822.158, 1843.482, 1864.785, 1886.064, 1907.321, 1928.554, 1949.764,
+            1970.951, 1992.113, 2013.251, 2034.364, 2055.452, 2076.516, 2097.554, 2118.567, 2139.554,
+            2160.514, 2181.449
+        ],
+        [
+            0.0, 6.619, 13.238, 19.857, 26.476, 33.095, 39.714, 46.333, 51.444, 56.545, 61.646, 66.747,
+            71.848, 76.949, 82.05, 87.15, 92.251, 97.352, 102.453, 107.554, 112.655, 117.756, 122.857,
+            127.957, 133.058, 138.159, 143.26, 148.361, 153.462, 158.563, 163.663, 168.764, 173.865, 178.966,
+            184.067, 189.168, 194.269, 199.37, 204.47, 209.571, 214.672, 219.773, 224.874, 229.975, 235.076,
+            240.176, 245.277, 250.378, 255.479, 260.58, 265.681, 270.782, 275.882, 280.983, 286.084, 291.185,
+            296.286, 301.387, 306.488, 311.589, 316.689, 321.79, 326.891, 331.992, 337.093, 342.194, 347.295,
+            352.396, 357.496, 362.597, 367.698, 372.799, 377.9, 383.001, 388.102, 393.202, 398.303, 403.404,
+            408.505, 413.606, 418.707, 423.808, 428.909, 434.009, 439.11, 444.211, 449.312, 454.413, 459.514,
+            464.615, 469.716, 474.816, 479.917, 485.018, 490.119, 495.22, 500.321, 505.422, 510.523, 515.624,
+            520.725
+        ],
+        [
+            1.488, 6.807, 13.346, 19.911, 26.515, 33.11, 39.745, 45.417, 50.488, 55.613, 60.684, 65.8,
+            70.917, 76.021, 81.095, 86.182, 91.322, 96.399, 101.49, 106.582, 111.681, 116.818, 121.929,
+            126.99, 132.1, 137.192, 142.301, 147.404, 152.503, 157.606, 162.737, 167.834, 172.9, 178.001,
+            183.117, 188.208, 193.3, 198.412, 203.502, 208.624, 213.713, 218.84, 223.942, 229.021, 234.134,
+            239.244, 244.333, 249.427, 254.511, 259.628, 264.712, 269.821, 274.944, 280.043, 285.113,
+            290.226, 295.319, 300.438, 305.562, 310.665, 315.765, 320.832, 325.938, 331.029, 336.156,
+            341.256, 346.37, 351.454, 356.525, 361.647, 366.738, 371.866, 376.964, 382.067, 387.136, 392.269,
+            397.362, 402.467, 407.557, 412.675, 417.757, 422.883, 427.936, 433.063, 438.138, 443.259, 448.36,
+            453.482, 458.554, 463.648, 468.78, 473.872, 478.945, 484.079, 489.15, 494.257, 500.321, 505.422,
+            510.523, 515.624, 520.725
+        ],
+        [
+            2.976, 7.259, 13.567, 20.069, 26.647, 33.213, 39.344, 44.424, 49.543, 54.634, 59.775, 64.86,
+            69.955, 75.037, 80.128, 85.261, 90.342, 95.439, 100.544, 105.649, 110.746, 115.884, 120.963,
+            126.043, 131.172, 136.266, 141.386, 146.47, 151.554, 156.656, 161.748, 166.873, 171.985, 177.062,
+            182.191, 187.259, 192.364, 197.497, 202.568, 207.661, 212.771, 217.892, 222.952, 228.06, 233.166,
+            238.263, 243.393, 248.495, 253.575, 258.688, 263.798, 268.864, 273.986, 279.094, 284.164,
+            289.287, 294.388, 299.51, 304.603, 309.694, 314.779, 319.886, 325.016, 330.118, 335.206, 340.312,
+            345.408, 350.504, 355.625, 360.721, 365.82, 370.915, 376.025, 381.111, 386.203, 391.311, 396.402,
+            401.523, 406.604, 411.716, 416.814, 421.893, 427.016, 432.121, 437.217, 442.3, 447.421, 452.517,
+            457.61, 462.705, 467.796, 472.935, 478.007, 483.127, 488.235, 493.307, 498.446, 503.519, 508.616,
+            513.739, 518.848
+        ],
+        [
+            4.464, 7.978, 13.939, 20.351, 26.823, 33.387, 39.971, 46.348, 51.456, 56.542, 61.646, 66.762,
+            71.841, 76.933, 82.047, 87.147, 92.235, 97.359, 102.459, 107.537, 112.663, 117.759, 122.861,
+            127.945, 133.04, 138.142, 143.259, 148.341, 153.47, 158.54, 163.654, 168.788, 173.86, 178.971,
+            184.047, 189.159, 194.289, 199.348, 204.467, 209.595, 214.678, 219.796, 224.858, 229.963,
+            235.055, 240.158, 245.26, 250.393, 255.494, 260.602, 265.697, 270.77, 275.865, 280.979, 286.091,
+            291.196, 296.281, 301.402, 306.487, 311.594, 316.679, 321.807, 326.899, 331.974, 337.077,
+            342.209, 347.299, 352.403, 357.497, 362.59, 367.694, 372.785, 377.919, 382.976, 388.104, 393.188,
+            398.307, 403.425, 408.527, 413.611, 418.688, 423.805, 428.92, 434.001, 439.118, 444.203, 449.331,
+            454.404, 459.512, 464.596, 469.716, 474.804, 479.921, 485.044, 490.136, 495.232, 500.339,
+            505.444, 510.501, 515.627, 520.723
+        ],
+        [
+            5.801, 8.719, 14.355, 20.592, 27.027, 33.577, 40.088, 45.633, 50.735, 55.874, 60.958, 66.056,
+            71.175, 76.238, 81.356, 86.451, 91.545, 96.677, 101.776, 106.861, 111.959, 117.053, 122.182,
+            127.277, 132.358, 137.465, 142.576, 147.671, 152.797, 157.879, 162.983, 168.072, 173.199,
+            178.289, 183.402, 188.458, 193.593, 198.668, 203.778, 208.906, 213.961, 219.093, 224.179,
+            229.275, 234.363, 239.47, 244.581, 249.679, 254.802, 259.878, 265.009, 270.093, 275.203, 280.304,
+            285.409, 290.513, 295.596, 300.688, 305.817, 310.901, 315.995, 321.105, 326.216, 331.322,
+            336.409, 341.53, 346.613, 351.706, 356.801, 361.914, 367.015, 372.132, 377.223, 382.335, 387.417,
+            392.51, 397.608, 402.718, 407.824, 412.931, 418.029, 423.111, 428.244, 433.316, 438.437, 443.516,
+            448.631, 453.748, 458.812, 463.938, 469.022, 474.119, 479.24, 484.321, 489.419, 494.531, 499.638,
+            504.737, 509.822, 514.944, 520.047
+        ],
+        [
+            7.138, 9.589, 14.811, 20.862, 27.254, 33.734, 39.859, 44.984, 50.063, 55.148, 60.277, 65.397,
+            70.479, 75.593, 80.666, 85.772, 90.857, 95.98, 101.062, 106.197, 111.292, 116.378, 121.482,
+            126.578, 131.684, 136.789, 141.889, 146.99, 152.107, 157.194, 162.278, 167.404, 172.494, 177.603,
+            182.698, 187.8, 192.879, 197.994, 203.095, 208.187, 213.277, 218.388, 223.494, 228.579, 233.704,
+            238.813, 243.884, 248.998, 254.086, 259.189, 264.295, 269.385, 274.508, 279.594, 284.694,
+            289.786, 294.935, 299.997, 305.096, 310.226, 315.296, 320.427, 325.512, 330.6, 335.72, 340.821,
+            345.939, 351.023, 356.113, 361.199, 366.33, 371.445, 376.536, 381.624, 386.74, 391.85, 396.929,
+            402.02, 407.151, 412.231, 417.325, 422.422, 427.513, 432.653, 437.76, 442.832, 447.955, 453.027,
+            458.129, 463.224, 468.338, 473.436, 478.559, 483.661, 488.749, 493.868, 498.952, 504.027,
+            509.167, 514.241, 519.359
+        ],
+        [
+            8.475, 10.59, 15.353, 21.238, 27.517, 33.895, 39.203, 44.303, 49.377, 54.485, 59.586, 64.68,
+            69.77, 74.896, 79.985, 85.081, 90.177, 95.275, 100.376, 105.489, 110.597, 115.697, 120.81,
+            125.899, 131.022, 136.118, 141.173, 146.301, 151.4, 156.487, 161.586, 166.699, 171.792, 176.914,
+            181.987, 187.127, 192.205, 197.301, 202.388, 207.502, 212.632, 217.719, 222.807, 227.919,
+            232.995, 238.098, 243.221, 248.296, 253.402, 258.528, 263.606, 268.735, 273.841, 278.913,
+            283.999, 289.118, 294.237, 299.331, 304.438, 309.539, 314.621, 319.727, 324.834, 329.95, 335.052,
+            340.137, 345.242, 350.317, 355.446, 360.53, 365.656, 370.721, 375.816, 380.937, 386.029, 391.14,
+            396.238, 401.34, 406.453, 411.565, 416.633, 421.769, 426.872, 431.96, 437.038, 442.14, 447.249,
+            452.349, 457.469, 462.556, 467.64, 472.739, 477.865, 482.954, 488.063, 493.141, 498.281, 503.366,
+            508.466, 513.553, 518.649
+        ]
+    ];
+
+    // 静态方法计算倒计时秒数
+    static getCountDownSeconds(depth, distance) {
+        // 如果深度或距离小于0，则返回0
+        if (depth < 0.0 || distance < 0.0) {
+            return 0.0;
+        }
+        // 根据深度计算索引i，如果i大于6，则i设为6
+        let i = Math.floor(depth / 5.0); // 假设深度为10 10/5=2 i=2
+        if (i > 6) i = 6;
+        // 获取数组ARRAY，并根据i获取对应的两个数组fArr2和fArr3
+        let fArr = this.ARRAY;
+        let i2 = 0;
+        let fArr2 = fArr[0];
+        let fArr3 = fArr[i + 1]; // 假设为2+1=3
+        let length = fArr2.length - 1; // 总数？
+        // 如果距离大于fArr2的最后一个元素，则使用斜率和截距计算倒计时
+        if (distance > fArr2[length]) return (this.SLOPE[i] * distance) + this.INTERCEPT[i];
+        // 如果距离与fArr2的最后一个元素之差小于0，则返回fArr3的最后一个元素
+        if (Math.abs(distance - fArr2[length]) < 0.0) return fArr3[length];
+        // 循环查找距离在fArr2中的位置
+        while (i2 < length && distance >= fArr2[i2]) i2++;
+        let i3 = i2 - 1;
+        let i4 = i3 + 1;
+        // 使用线性插值计算倒计时
+        return fArr3[i3] + ((fArr3[i4] - fArr3[i3]) * ((distance - fArr2[i3]) / (fArr2[i4] - fArr2[i3])));
+    }
+}
+let socket;
+
+// 串行查询队列：查询命令 -> 期待收到的响应 type
+const 查询队列 = [
+    { 命令: "query_cenceqlist", 响应类型: "cenc_eqlist" },
+    { 命令: "query_cenceew", 响应类型: "cenc_eew" },
+    { 命令: "query_jmaeew", 响应类型: "jma_eew" },
+    { 命令: "query_cwaeew", 响应类型: "cwa_eew" },
+    { 命令: "query_fjeew", 响应类型: "fj_eew" },
+    { 命令: "query_sceew", 响应类型: "sc_eew" },
+];
+const 查询发送间隔 = 1000;  // 每次发送查询之间的缓冲（ms）
+const 查询响应超时 = 5000;  // 单个查询的最大等待时间（ms）
+let 查询索引 = 0;
+let 查询超时定时器 = null;
+
+// 跳到下一个查询并在间隔后发送（统一调用点，消除重复 setTimeout）
+function 触发下一个查询() {
+    查询索引++;
+    setTimeout(发送下一个查询, 查询发送间隔);
+}
+
+// 发送下一个查询（收到上一个响应或超时后调用）
+function 发送下一个查询() {
+    if (查询超时定时器) {
+        clearTimeout(查询超时定时器);
+        查询超时定时器 = null;
+    }
+    if (查询索引 >= 查询队列.length) {
+        console.log("[串行查询] 所有初始查询已完成");
+        return;
+    }
+    const 当前 = 查询队列[查询索引];
+    console.log(`[串行查询] 发送 ${查询索引 + 1}/${查询队列.length}: ${当前.命令}`);
+    try {
+        socket.send(当前.命令);
+    } catch (err) {
+        console.error(`[串行查询] 发送失败: ${当前.命令}`, err);
+    }
+    // 单个查询最多等若干秒，超时就继续下一个，避免某个查询没响应就卡住
+    查询超时定时器 = setTimeout(() => {
+        console.warn(`[串行查询] 超时: ${当前.命令}（${当前.响应类型}），${查询发送间隔}ms后发下一个`);
+        触发下一个查询();
+    }, 查询响应超时);
+}
+
+// 发送 ping 并记录时间，用于计算 RTT
+function sendPing() {
+    if (isPageVisible) {
+        pingTime = Date.now();
+        socket.send("ping");
+    } else {
+        console.log("[时间同步] 不在前台，跳过时间校准");
+    }
+}
+
+async function getAllData() {
+    const EEW_URL = "http://43.240.222.76:5847/eewcn";
+    const HISTORY_URL = "http://43.240.222.76:5847/eewcn_history";
+    const _eewSeen = {};
+
+    const handleEEW = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const e of list) {
+            if (e.isCancel) continue;
+            if (e.srcClass && e.srcClass !== "eew") continue;
+            const _key = e.eventID + "_" + (e.reportNum || 1);
+            if (_eewSeen[_key]) continue;
+            _eewSeen[_key] = true;
+            window._eewSourceName = e.sourceName || "未知源";
+            eew("cea", e.startAt, e.placeName, e.latitude, e.longitude,
+                Number(e.magnitude), e.reportNum || 1, null, e.depth || 10, false, true);
+        }
+    };
+
+    const handleHistory = (list) => {
+        if (!Array.isArray(list)) return;
+        const arr = [];
+        for (const e of list) {
+            if (e.isCancel) continue;
+            if (e.srcClass && e.srcClass !== "info") continue;
+            arr.push({
+                infoTypeName: ((e.reportNum || 1) > 1 ? "正式测定" : "自动测定"),
+                depth: e.depth || 10,
+                placeName: e.sourceName ? (e.placeName + "（" + e.sourceName + "）") : e.placeName,
+                magnitude: e.magnitude,
+                latitude: e.latitude,
+                longitude: e.longitude,
+                shockTime: (() => {
+                    const d = new Date(e.startAt);
+                    const p2 = n => (n < 10 ? "0" + n : "" + n);
+                    return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate())
+                        + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
+                })(),
+                id: e.eventID ? String(e.eventID) : (String(e.startAt) + "_" + String(e.placeName)),
+                createTime: e.startAt
+            });
+        }
+        cencEventList = arr;
+        displayCencList();
+    };
+
+    async function poll() {
+        const _timeout = (ms) => {
+            const c = new AbortController();
+            const t = setTimeout(() => c.abort(), ms);
+            return { signal: c.signal, done: () => clearTimeout(t) };
+        };
+        const _fetchJson = async (url) => {
+            const to = _timeout(8000);
+            try {
+                const r = await fetch(url, { signal: to.signal });
+                if (!r.ok) return { err: "HTTP " + r.status };
+                return { data: await r.json() };
+            } catch (e) { return { err: e.message }; }
+            finally { to.done(); }
+        };
+
+        const [eewRes, histRes] = await Promise.all([
+            _fetchJson(EEW_URL),
+            _fetchJson(HISTORY_URL)
+        ]);
+
+        if (eewRes.err) toastr.error("预警接口失败：" + eewRes.err, "数据错误");
+        else {
+            window._lastDataOkAt = Date.now();
+            const list = eewRes.data || [];
+            if (!Array.isArray(list) || list.length === 0) {
+                if (!window._noDataWarned) { window._noDataWarned = true; toastr.error("预警接口暂无数据", "数据状态"); }
+            } else { window._noDataWarned = false; }
+            handleEEW(list);
+        }
+        if (histRes.err) toastr.error("历史接口失败：" + histRes.err, "数据错误");
+        else handleHistory(histRes.data || []);
+    }
+
+    await poll();
+    setInterval(poll, 5000);
+    startTimeInterval();
+    toastr.success("已连接数据接口");
+}
+
+const justTimeColor = () => $("#serverTime").css("color", timeCs ? "white" : "#f51c15");
+
+let lastUpdateAt, lastUpdates, lastUpdateAtCea, lastUpdatesCea; // 用于存储上次更新的时间戳，以便比较是否有新的更新
+
+// 维护CENC历史事件列表
+let cencEventList = [];
+
+// 处理中国地震台网数据
+function processCencData(data) {
+    if (!data) return;
+
+    // 如果是数组（来自cenclist_response），直接更新列表
+    if (Array.isArray(data)) {
+        cencEventList = data;
+        displayCencList();
+        return;
+    }
+
+    // 如果是单个对象（来自update），检查是否已存在
+    const existingIndex = cencEventList.findIndex(item => item.id === data.id);
+    if (existingIndex !== -1) {
+        // 更新现有事件
+        cencEventList[existingIndex] = data;
+    } else {
+        // 添加新事件到列表开头
+        cencEventList.unshift(data);
+    }
+
+    // 保持最多50个事件
+    if (cencEventList.length > 50) {
+        cencEventList.pop();
+    }
+
+    // 使用修改后的cencRun逻辑显示列表
+    displayCencList();
+}
+
+// 显示CENC地震列表
+let _lastCencSig = null;
+function displayCencList() {
+    if (!cencEventList || cencEventList.length === 0) {
+        console.log("[displayCencList] cencEventList为空");
+        return;
+    }
+    const _sig = JSON.stringify(cencEventList.map(x => [x.id, x.magnitude, x.latitude, x.longitude, x.placeName, x.depth]));
+    if (_sig === _lastCencSig && !window._forceCencRedraw) return;
+    _lastCencSig = _sig;
+    window._forceCencRedraw = false;
+
+    console.log(`[displayCencList] 开始处理 ${cencEventList.length} 个事件`);
+
+    // 清除旧的标记和弹窗
+    if (cencMarkers) {
+        cencMarkers.setMap(null);
+        cencMarkers = null;
+        cencPopups.forEach(popup => popup.destroy());
+        cencPopups = [];
+    }
+
+    // 清空现有列表并重新生成
+    const container = $("#cencList");
+    container.empty();
+
+    // 动态生成列表元素
+    for (let i = 1; i <= cencEventList.length; i++) {
+        const listBarHTML = `
+            <div id="list_Bar${i}" class="listBar">
+                <span class="listTime" id="listTime${i}">01月01日 00:00</span>
+                <span class="listDistance" id="listDistance${i}">距离:100km</span>
+                <span class="listEpicenter" id="listEpicenter${i}">载入中</span>
+                <span class="listType" id="listType${i}">坤坤测定</span>
+                <span class="listMagnitude" id="listMagnitude${i}">M0.0</span>
+                <span class="listDepth" id="listDepth${i}">深度:10Km</span>
+                <div class="listMaxInt" id="listMaxInt${i}">-</div>
+            </div>`;
+        container.append(listBarHTML);
+    }
+
+    const cencGeometries = [];
+
+    for (let i = 0; i < cencEventList.length; i++) {
+        try {
+            const data = cencEventList[i];
+
+            const {
+                infoTypeName: type,
+                depth,
+                placeName: location,
+                magnitude,
+                latitude,
+                longitude,
+                shockTime: time
+            } = data;
+
+            // 处理infoTypeName可能包含换行和空格的情况
+            const cleanType = type ? type.replace(/\s+/g, "").trim() : "正式测定";
+            const listMaxInt = calcMaxInt(magnitude, depth, location);
+            const listMaxInt2 = Math.floor(listMaxInt);
+            const listDistance = Math.floor(getDistance(latitude, longitude, homeLat, homeLon));
+            const listType = cleanType === "[自动测定]" ? "自动测定" : "正式测定";
+
+            const displayIndex = i + 1;
+
+            // 检查元素是否存在
+            const listBar = document.getElementById(`list_Bar${displayIndex}`);
+            if (!listBar) {
+                console.warn(`[displayCencList] 元素 list_Bar${displayIndex} 不存在，跳过`);
+                continue;
+            }
+
+            calclistEpicenterTopSize(location, displayIndex);
+            $(`#listDistance${displayIndex}`).text(`${listDistance}km`);
+            $(`#listDepth${displayIndex}`).text(`深度:${depth}km`);
+            $(`#listEpicenter${displayIndex}`).text(location);
+            const magColor = getMagnitudeColor(magnitude);
+            $(`#listMagnitude${displayIndex}`).text(`M${magnitude}`).css("color", magColor);
+            const thisbggcolor = intColor[listMaxInt2].oright;
+            const ROMAN = ["0","I","II","III","IV","V","VI","VII","VIII","IX","X","XI","XII"];
+            const useRoman = localStorage.getItem("opt_num_style") !== "0";
+            const intText = useRoman ? (ROMAN[listMaxInt2] || String(listMaxInt2)) : String(listMaxInt2);
+            $(`#listMaxInt${displayIndex}`).text(intText).css({
+                "background-color": intColor[listMaxInt2].backgroundColor,
+                "color": intColor[listMaxInt2].color,
+                "border": `3px solid ${thisbggcolor}`
+            });
+            const listTimeDisply = cencTimeDisply(time);
+            $(`#listTime${displayIndex}`).text(listTimeDisply);
+
+            listBar.style.border = (displayIndex === 1 ? "2px solid " : "1px solid ") + thisbggcolor;
+            if (clickHandlers[`No${displayIndex}`]) listBar.removeEventListener("click", clickHandlers[`No${displayIndex}`]);
+            clickHandlers[`No${displayIndex}`] = createClickHandler(new TMap.LatLng(latitude, longitude));
+            listBar.addEventListener("click", clickHandlers[`No${displayIndex}`]);
+
+            if (displayIndex === 1) handleFirstItem(data.id, listType, time, listTimeDisply, location, latitude, longitude, magnitude, depth, listMaxInt);
+            else {
+                const useArabic = localStorage.getItem("opt_num_style") === "0";
+                $(`#listType${displayIndex}`).text(useArabic ? `${displayIndex}` : `No.${displayIndex}`);
+            }
+
+            const popup = createPopup(displayIndex, thisbggcolor, listType, time, location, latitude, longitude, magnitude, depth, listMaxInt);
+            cencPopups.push(popup);
+
+            const cencGeo = {
+                "id": `cencMarker_${displayIndex}`,
+                "styleId": `cencStyle${displayIndex <= 3 ? displayIndex : ""}`,
+                "position": new TMap.LatLng(latitude, longitude),
+                "properties": {
+                    "title": "cencMarker"
+                }
+            };
+            cencGeometries.push(cencGeo);
+        } catch (error) {
+            console.error(`[displayCencList] 处理第 ${i + 1} 个事件时出错:`, error);
+        }
+    }
+
+    // 创建所有标记
+    if (cencGeometries.length > 0) {
+        cencMarkers = new TMap.MultiMarker({
+            map: map,
+            styles: cencstyle,
+            geometries: cencGeometries
+        }).on("click", function (e) {
+            const index = cencGeometries.findIndex(g => g.id === e.geometry.id);
+            if (index !== -1) cencPopups[index].open();
+        });
+    }
+
+    console.log(`[displayCencList] 完成，共处理 ${cencGeometries.length} 个标记`);
+}
+
+// 处理中国地震预警网数据
+function processCeaData(data) {
+    if (!data) return;
+    const {
+        shockTime: timeCEA,
+        placeName: centerCEA,
+        latitude: latCEA,
+        longitude: lonCEA,
+        magnitude: zhenjiCEA,
+        updates: whatbaoCEA
+    } = data;
+    let depCEA = data.depth ?? 0;
+    const currentUpdateAt = data.id;
+    if (lastUpdateAtCea !== currentUpdateAt || whatbaoCEA !== lastUpdatesCea) {
+        console.log("[执行CEA] 调用eew");
+        lastUpdateAtCea = currentUpdateAt;
+        lastUpdatesCea = whatbaoCEA;
+        eew("cea", timeCEA, centerCEA, latCEA, lonCEA, Number(zhenjiCEA), whatbaoCEA, null, depCEA);
+    }
+    if (!timeCs) {
+        timeCs = true;
+        justTimeColor();
+    }
+}
+
+// 处理台湾气象署地震预警数据
+function processCwaEewData(data) {
+    if (!data) return;
+    const {
+        shockTime: timeTaiwan,
+        placeName: centerTaiwan,
+        latitude: latTaiwan,
+        longitude: lonTaiwan,
+        magnitude: zhenjiTaiwan,
+        depth: depTaiwan,
+        updates: whatbaoTaiwan
+    } = data;
+    eew("cwa_eew", timeTaiwan, centerTaiwan, latTaiwan, lonTaiwan, zhenjiTaiwan, whatbaoTaiwan, null, depTaiwan);
+}
+
+// 处理日本气象厅地震预警数据
+function processJmaData(data) {
+    if (!data) return;
+    const {
+        shockTime: timeJP,
+        placeName,
+        latitude: latJP,
+        longitude: lonJP,
+        magnitude: zhenjiJP,
+        depth: depJP,
+        updates: whatbaoJP,
+        epiIntensity: maxIntJP,
+        final: isFinalJP,
+        cancel: isCancelJP,
+        infoTypeName: biaotiJP
+    } = data;
+    let centerJP = placeName;
+
+    // 判断是否为预警（予報为预报，不是预警）
+    const isWarnJP = biaotiJP !== "予報";
+
+    // 处理取消预警的公共逻辑
+    function handleCancelJP() {
+        eewToastr(false, timeJP, centerJP, latJP, lonJP, zhenjiJP, whatbaoJP, depJP, maxIntJP, biaotiJP, isCancelJP, isFinalJP);
+        eewCancel();
+    }
+
+    // 根据原有逻辑处理JMA数据
+    if (scSta || twSta) {
+        eewToastr(false, timeJP, centerJP, latJP, lonJP, zhenjiJP, whatbaoJP, depJP, maxIntJP, biaotiJP, isCancelJP, isFinalJP);
+    } else if (isWarnJP) {
+        if (isCancelJP) {
+            handleCancelJP();
+        } else {
+            eew("jma_eew", timeJP, centerJP, latJP, lonJP, zhenjiJP, whatbaoJP, maxIntJP, depJP, isFinalJP);
+            eewToastr(true, null, centerJP, null, null, null, null, depJP, null, null, null, null);
+        }
+    } else if (warnJPcenters.includes(centerJP)) {
+        centerJP = centerJP == "宮古島近海" ? "琉球群岛附近" : "中国台湾附近";
+        if (isCancelJP) {
+            handleCancelJP();
+        } else {
+            eew("jma_tw_eew", timeJP, centerJP, latJP, lonJP, zhenjiJP, whatbaoJP, maxIntJP, depJP, isFinalJP);
+            eewToastr(true, timeJP, centerJP, null, null, null, null, depJP, null, null, null, null);
+        }
+    } else {
+        eewToastr(false, timeJP, centerJP, latJP, lonJP, zhenjiJP, whatbaoJP, depJP, maxIntJP, biaotiJP, isCancelJP, isFinalJP);
+    }
+}
+
+
+
+$(document).ready(() => {
+    getAllData();
+});
+
+const clickHandlers = {};
+
+function createClickHandler(listCoor) {
+    return function () {
+        map.easeTo({
+            center: listCoor,
+            zoom: 7
+        });
+    };
+}
+
+function getMagnitudeColor(magnitude) {
+    if (magnitude < 3.5) return "#B2D4F2";
+    if (magnitude < 4) return "#4fa6f3";
+    if (magnitude < 5) return "#fec118";
+    if (magnitude < 6) return "#fb8a23";
+    return "#f7455c";
+}
+
+function handleFirstItem(eventId, listType, listTime, listTimeDisply, location, latitude, longitude, magnitude, depth, listMaxInt) {
+    $("#listType1").text(listType);
+    if (!oneAudio) {
+        oneAudio = true;
+        showCustomNotification("📩 通知已开启", "如果看到此信息，表明预警信息推送已开启。");
+        playAudio("alert");
+    }
+    if (eventId && !spokenEventIds.has(eventId)) {
+        spokenEventIds.add(eventId);
+        try { audioCENC.play(); } catch(e){}
+        const _mm = String(location || "").match(/[（(]([^（）()]+)[）)]/);
+        const cencType = _mm ? _mm[1] : "未知源";
+        const cencShow = `${cencType}，${location}，${magnitude}级，预估烈度${listMaxInt}度`;
+        showCustomNotification(`${listType == "正式测定" ? "🔔" : "📨"} ${cencType}`, cencShow);
+        tts(null, null, null, cencShow);
+    }
+    eew("cenc", listTime, location, parseFloat(latitude), parseFloat(longitude), parseFloat(magnitude), listType, null, parseFloat(depth), null, true);
+}
+
+function createPopup(i, thisbggcolor, listType, time, location, latitude, longitude, magnitude, depth, listMaxInt) {
+    const popup = new TMap.InfoWindow({
+        map: map,
+        enableCustom: true,
+        position: new TMap.LatLng(latitude, longitude),
+        offset: {
+            x: 0,
+            y: -15
+        },
+        content: `
+            <div class="popup-content" style="border: 2px solid ${thisbggcolor}">
+                <div style="text-align: center; font-size: 18px; padding-top: 16px;">${(() => { const m = String(location || "").match(/[（(]([^（）()]+)[）)]/); return (m ? m[1] : "未知源") + " · " + listType; })()}${i > 1 ? "#" + i : "⚡"}</div>
+                <p>时间：${time}</p>
+                <p>震中：${String(location || "").replace(/[（(][^（）()]+[）)]/g, "").trim()}</p>
+                <p>纬度：${latitude}</p>
+                <p>经度：${longitude}</p>
+                <p>震级：${magnitude} 级</p>
+                <p>深度：${depth} km</p>
+                <p>预估最大烈度：${listMaxInt}</p>
+            </div>
+        `
+    });
+    popup.close();
+    return popup;
+}
+
+function calcMaxInt(Magnitude, Depth, Location = null) {
+    Magnitude = Number(Magnitude);
+    Depth = Number(Depth);
+
+    // 定义默认常量
+    let a = 3.944,
+        b = 1.071,
+        c = 1.2355678010148,
+        d = 7;
+
+    // 特定位置的处理
+    if (Location) {
+        if (Location.includes("四川") || Location.includes("西藏") || Location.includes("青海")) {
+            a = 3.6113;
+            b = 1.4347;
+            c = 1.6710348780191;
+            d = 13;
+        } else if (Location.includes("新疆")) {
+            a = 3.3682;
+            b = 1.2746;
+            c = 1.4383398946154;
+            d = 9;
+        }
+
+        // 针对特定城市的额外调整
+        if (Location.includes("内江市") || Location.includes("宜宾市")) {
+            a = 3.6588;
+            b = 1.3626;
+            c = 1.5376630426267;
+            d = 13;
+        }
+    }
+
+    // 计算最大烈度
+    const logTerm = Math.log(d * (Depth + 25) / 40),
+        maxInt = (a + b * Magnitude - c * logTerm + 0.2).toFixed(1);
+
+    // Math.floor();
+    return maxInt;
+}
+
+function Rad(d) {
+    return d * Math.PI / 180;
+}
+
+function getDistance(lat1, lng1, lat2, lng2) {
+    let radLat1 = Rad(lat1);
+    let radLat2 = Rad(lat2);
+    let a = radLat1 - radLat2;
+    let b = Rad(lng1) - Rad(lng2);
+    let s = 2 * Math.asin(Math.sqrt(Math.pow(Math.sin(a / 2), 2) + Math.cos(radLat1) * Math.cos(radLat2) * Math.pow(Math
+        .sin(b / 2), 2)));
+    s = s * 6378.137;
+    s = Math.round(s * 10000) / 10000;
+    return s;
+}
+
+function formatDateTime(dateObj, format) {
+    const padZero = (num) => (num < 10 ? "0" + num : String(num));
+
+    const year = dateObj.getFullYear();
+    const month = padZero(dateObj.getMonth() + 1);
+    const day = padZero(dateObj.getDate());
+    const hours = padZero(dateObj.getHours());
+    const minutes = padZero(dateObj.getMinutes());
+    const seconds = padZero(dateObj.getSeconds());
+    const milliseconds = String(dateObj.getMilliseconds()).padStart(3, "0");
+
+    return format
+        .replace("YYYY", year)
+        .replace("MM", month)
+        .replace("DD", day)
+        .replace("hh", hours)
+        .replace("mm", minutes)
+        .replace("ss", seconds)
+        .replace(".SSS", milliseconds);
+}
+
+function timeaddz(time, z) {
+    if (!time) return null;
+
+    // 数字时间戳（毫秒）
+    if (typeof time === "number") {
+        const d = new Date(time);
+        const p2 = n => (n < 10 ? "0" + n : "" + n);
+        return `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}+0${z}:00`;
+    }
+
+    let isoTime = String(time).replace(/\//g, "-").trim();
+    if (isoTime.includes("T")) return isoTime;
+
+    const match = isoTime.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+    if (!match) return null;
+
+    const [, year, month, day, timePart] = match;
+    return `${year}-${month}-${day}T${timePart}+0${z}:00`;
+}
+
+function cencTimeDisply(cenctime) {
+    const timeObj = timeaddz(cenctime, 8);
+    if (!timeObj) return "";
+    let dateObj = new Date(timeObj);
+    return formatDateTime(dateObj, "MM月DD日 hh:mm");
+}
+
+function eewTimeDisplay(type, eewTime, epucenter = null) {
+    if (epucenter && epucenter.length >= 9) type = "bf_eew";
+    let dateObj = new Date(eewTime);
+    switch (type) {
+        case "cn_eew":
+            return formatDateTime(dateObj, "hh时mm分ss秒");
+        case "bf_eew":
+            return formatDateTime(dateObj, "hh:mm:ss");
+        case "inform":
+            return formatDateTime(dateObj, "hh:mm");
+        default:
+            console.log(`[格式化eew时间] 无效的时间 => ${type}, ${eewTime}`);
+            return null;
+    }
+}
+
+function currentTimeDisplay(timestamp) {
+    let dateObj = new Date(timestamp);
+    return formatDateTime(dateObj, "YYYY/MM/DD hh:mm:ss");
+}
+
+/**
+ * 更新右下角时间显示
+ */
+function updateTime() {
+    // 计算当前显示时间（应用时区偏移）
+    const dateObj = new Date(Date.now() - nowCNtimeStamp.ndDelta);
+    nowCNtimeStamp.CST = dateObj.getTime();
+    currentTimestamp = nowCNtimeStamp.CST;
+
+    // 格式化时间（包含毫秒）
+    const fullTimeString = formatDateTime(dateObj, "YYYY/MM/DD hh:mm:ss");
+    const milliseconds = String(dateObj.getMilliseconds()).padStart(3, "0");
+    // 使用HTML格式显示，毫秒用小字号
+    document.getElementById("serverTime").innerHTML = `${fullTimeString}<span style="font-size: 0.7em;">.${milliseconds}</span>`;
+
+    if (!hasSwitched) {
+        const ms = dateObj.getMilliseconds();
+        if (ms >= 985 || ms <= 211) {
+            if (fastIntervalId) {
+                clearInterval(fastIntervalId);
+                fastIntervalId = null;
+            }
+
+            fastIntervalId = setInterval(updateTime, 1000);
+            hasSwitched = true;
+
+            console.log(`[时间精度控制] ${fullTimeString}.${milliseconds}`);
+        }
+    }
+}
+
+function startTimeInterval() {
+    if (fastIntervalId) {
+        clearInterval(fastIntervalId);
+        fastIntervalId = null;
+        hasSwitched = false;
+    }
+    fastIntervalId = setInterval(updateTime, 100);
+}
+
+function calclistEpicenterTopSize(epicenter, locate) {
+    epicenter.length >= 12 ? $("#listEpicenter" + locate).css("top", "23px") : $("#listEpicenter" + locate).css("top", "26px");
+}
+
+// 隐藏 tooltip 并在鼠标离开按钮后恢复 hover 效果
+function hideTooltipAndReset(button) {
+    const tooltip = button.nextElementSibling;
+    if (tooltip && tooltip.classList.contains('main-tooltip')) {
+        tooltip.style.opacity = '0';
+        tooltip.style.visibility = 'hidden';
+        
+        // 鼠标离开按钮后清除内联样式，让 CSS hover 重新生效
+        button.addEventListener('mouseleave', function resetTooltip() {
+            tooltip.style.opacity = '';
+            tooltip.style.visibility = '';
+            button.removeEventListener('mouseleave', resetTooltip);
+        }, { once: true });
+    }
+}
+
+function easeTo() {
+    hideTooltipAndReset(document.getElementById('set-EaseTo'));
+    if (!eewBounds) {
+        map.easeTo({
+            center: new TMap.LatLng(37.093496518166944, 107.79942839007867),
+            zoom: 4
+        })
+    } else {
+        fitWaveBounds()
+    }
+}
+
+const closeCencPopups = () => {
+    hideTooltipAndReset(document.getElementById('cencPopupsclose'));
+    cencPopups.forEach(popup => {
+        if (popup) popup.close();
+    });
+};
+
+function eewToastr(warn, timeJP, centerJP, latJP, lonJP, zhenjiJP, whatbaoJP, depJP, maxIntJP, biaotiJP, isCancelJP, isFinalJP) {
+    const timeObj = timeaddz(timeJP, 9);
+    if (!timeObj) return;
+    const timeTimestamp = new Date(timeObj).getTime();
+    if (currentTimestamp - timeTimestamp > 600000) return;
+    timeJP = eewTimeDisplay("bf_eew", timeTimestamp);
+
+    if (!warn) {
+        const reportType = isFinalJP ? `最终第${whatbaoJP}报` : isCancelJP ? `取消第${whatbaoJP}报` : `第${whatbaoJP}报`;
+        const message = `
+            ${biaotiJP} ${reportType}<br>
+            ${timeJP} 发生<br>
+            震中: ${centerJP}（${latJP}, ${lonJP}）<br>
+            震级: M${zhenjiJP}<br>
+            深度: ${depJP}km<br>
+            最大震度: ${maxIntJP}
+        `;
+        toastr.info(message, "日本气象厅预警");
+    } else {
+        const message = `${centerJP} 深度${depJP}km`;
+        toastr.info(message, "深度");
+    }
+
+}
+
+// 凌晨 Sep 9, 2024 本来想class EpicenterMarker extends TMap.DOMOverlay但是最终效果还是不如官方的
+function EpicenterMarker(options) {
+    let epicenterDom;
+    TMap.DOMOverlay.call(this, options);
+}
+EpicenterMarker.prototype = new TMap.DOMOverlay();
+
+// 初始化
+EpicenterMarker.prototype.onInit = function (options) {
+    this.position = options.position;
+}
+
+// 创建
+EpicenterMarker.prototype.createDOM = function () {
+    epicenterDom = document.createElement("img"); // 新建一个img的dom
+    epicenterDom.src = "./img/Source-Copy.png";
+    epicenterDom.style.cssText = `
+            position: absolute;
+            width: 70px;
+            height: 70px;
+    `; // 这里改了改
+    epicenterDom.classList.add("fade"); // 这里也改了改
+    return epicenterDom;
+}
+
+// 更新DOM元素，在地图移动/缩放后执行
+EpicenterMarker.prototype.updateDOM = function () {
+    if (!this.map) return; // 我缩写成了一行
+    let pixel = this.map.projectToContainer(this.position); // 经纬度坐标转容器像素坐标
+    let left = pixel.getX() - this.dom.clientWidth / 2 + "px";
+    let top = pixel.getY() - this.dom.clientHeight / 2 + "px";
+    // 使用top/left将DOM元素定位到指定位置
+    this.dom.style.top = top;
+    this.dom.style.left = left;
+}
+
+let hasExecuted = false;
+
+// 本预警函数特地典型使用中文变量名，清晰易懂awa
+function eew(类型, 发震时间, 震中, lat, lon, 震级, 多少报, 最大烈度, 深度 = null, 最终 = null, isOneCENC = true) {
+    if (类型 !== "jma_eew" && 类型 !== "jma_tw_eew") {
+        const timeObj = timeaddz(发震时间, 8);
+        if (timeObj) 发震时间 = new Date(timeObj).getTime();
+    } else if (类型 == "jma_eew" || 类型 == "jma_tw_eew") {
+        const timeObj = timeaddz(发震时间, 9);
+        if (timeObj) 发震时间 = new Date(timeObj).getTime();
+    }
+
+    let 时差 = currentTimestamp - 发震时间;
+    console.log(`[eew] 时差 => ${时差}`);
+
+    if (时差 <= 600000 || (eewBounds && 类型 == "cenc" && 时差 <= 600000)) {
+        震级 = 震级.toFixed(1);
+        if (类型 == "cwa_eew") 震中 = "台湾" + converter(震中);
+        if (类型 == "fj_eew" && 震中.length > 10) 震中 = 震中.replace("附近海域", "近海");
+        let 距离 = getDistance(lat, lon, homeLat, homeLon),
+            本地烈度 = calcHomeMaxInt(震级, 距离),
+            格式化发震时间 = eewTimeDisplay("cn_eew", 发震时间, 震中),
+            sourceText,
+            通知时间 = eewTimeDisplay("inform", 发震时间),
+            message = `${通知时间} ${震中} 附近发生${震级}级左右地震，震中距你${距离.toFixed(0)}km，本地预估烈度${本地烈度}`;
+
+        switch (类型) {
+            case "sc_eew":
+                sourceText = `四川地震局预警 第${多少报}报`;
+                playAudio(scSta ? "更新" : "alert");
+                scSta = true;
+                break;
+            case "fj_eew":
+            case "cwa_eew":
+                sourceText = 类型 === "fj_eew" ? `福建地震局预警 ${最终 ? "最终第" : "第"}${多少报}报` : `台湾气象署预警 ${最终 ? "最终第" : "第"}${多少报}报`;
+                playAudio(twSta ? "更新" : "alert");
+                twSta = true;
+                break;
+            case "cea":
+                sourceText = `${window._eewSourceName || "中国地震台网"} 第${多少报}报`;
+                playAudio(eewBounds ? "更新" : "alert");
+                break;
+            case "cenc":
+                sourceText = `中国地震台网 ${多少报}`;
+                break;
+            case "jma_tw_eew":
+                sourceText = `日本气象厅预警 ${最终 ? "最终第" : "第"}${多少报}报`;
+                playAudio("更新");
+                break;
+            case "jma_eew":
+                sourceText = `日本气象厅警报 ${最终 ? "最终第" : "第"}${多少报}报`;
+                playAudio("更新");
+                break;
+            default:
+                console.error(`[eew] 类型不对 => ${类型}`);
+                break;
+        }
+
+        window._lastEewText = `${震中}，${震级}级，本地烈度${本地烈度}度`;
+        $("#eew_source").text(sourceText);
+        if (isOneCENC) showCustomNotification(`${本地烈度 > 0 ? "🚨" : "⚠️"} ${sourceText}`, message);
+
+        if (最大烈度 == null) 最大烈度 = "约" + calcMaxInt(震级, 10, 震中);
+
+        const 信息2 = (类型 == "fj_eew" || 类型 == "sc_eew") ?
+            "震中烈度" + 最大烈度 + "度" :
+            (类型 == "jma_eew" || 类型 == "jma_tw_eew") ?
+                "最大震度" + 最大烈度 :
+                "震源深度" + 深度.toFixed(0) + "km",
+            size = 震中.length >= 12 ? "p2" : "p1";
+
+        // 填入预警框
+        if (本地烈度 >= 3) {
+            let textWarn, bgcolorRGB, warnLevel;
+            if (本地烈度 < 5) {
+                textWarn = "震感强烈";
+                bgcolorRGB = "rgba(250, 211, 10, 0.77)";
+                warnLevel = "黄色预警";
+            } else if (本地烈度 < 7) {
+                textWarn = "可能有破坏";
+                bgcolorRGB = "rgb(254, 135, 30, 0.77)";
+                warnLevel = "橙色预警";
+            } else {
+                textWarn = "强破坏";
+                bgcolorRGB = "rgba(249, 70, 91, 0.77)";
+                warnLevel = "红色预警";
+            }
+            $("#eew_Information").html(`<div style="display: flex; justify-content: space-between;"><${size}>${震中}</${size}>${格式化发震时间} </div>
+		  	发生<b>${震级}级</b>地震, ${信息2} <br>
+		  	<b>本地烈度${本地烈度}度, ${textWarn}</b>`);
+            $("#eew_Bar").css("background", `linear-gradient(${bgcolorRGB}, #00000000)`);
+            dingWern = warnLevel;
+        } else {
+            $("#eew_Information").html(`<div style="display: flex; justify-content: space-between;"><${size}>${震中}</${size}>${格式化发震时间} </div>
+           发生<b>${震级}级</b>地震, ${信息2} <br>
+           <b>本地烈度${本地烈度}度, ${本地烈度 == 0 ? "无震感" : (本地烈度 < 2 ? "可能有震感" : "震感轻微")}</b>`);
+            $("#eew_Bar").css("background", `linear-gradient(rgba(82, 165, 243, ${本地烈度 == 0 ? 0.28 : 0.77}), #00000000)`);
+            dingWern = false;
+        }
+
+        clearInterval(更新秒数);
+        if (scSta && twSta) toastr.warning("四川和台湾同时预警，我们不知所措");
+        // 难道就真的不允许地球同时在四川和台湾地震吗？就不能多震适配吗？
+        if (epicenteral) {
+            epicenteral.destroy();
+            epicenteral = null
+        }
+        locteMaxint(lon, lat, 震级);
+        const positions = new TMap.LatLng(lat, lon),
+            S波的样式 = 震级 < 5 ? "sWave" : "sWaveX";
+        if (!psWaveCircle) {
+            psWaveCircle = new TMap.MultiCircle({
+                map,
+                styles: psWaveStyles,
+                geometries: [{
+                    styleId: "pWave",
+                    center: positions,
+                    radius: 7
+                },
+                {
+                    styleId: S波的样式,
+                    center: positions,
+                    radius: 4
+                }
+                ],
+            });
+        }
+        epicenteral = new EpicenterMarker({
+            map,
+            position: positions
+        });
+
+        S波倒计时 = null;
+        eewBounds = true;
+        更新秒数 = setInterval(() => {
+            const 实时时差 = currentTimestamp - 发震时间,
+                发震时间减去秒数 = 实时时差 / 1000;
+
+            S波倒计时 = S波倒计时 ? S波倒计时 - 1 : countdown(距离, 深度, 发震时间减去秒数);
+            const 计算好的P波半径 = calcWaveDistance(true, 深度, 发震时间减去秒数) * 1000,
+                计算好的S波半径 = calcWaveDistance(false, 深度, 发震时间减去秒数) * 1000;
+
+            setSmoothRadius(psWaveCircle, 计算好的P波半径, 计算好的S波半径, positions, S波的样式);
+
+            if (S波倒计时 <= 0) {
+                $("#eew_countdown").text("到达");
+                $("#eew_wavedown").text(`地震横波已到达 ${homeLocte}`);
+                $("#miaohou").css("visibility", "hidden");
+            } else {
+                $("#eew_countdown").text(S波倒计时);
+                $("#eew_wavedown").text(`地震横波将到达 ${homeLocte}`);
+                $("#miaohou").css("visibility", "visible");
+            }
+
+            if (Number(震级) >= 3.0 || Number(本地烈度) >= 3) {
+                const _n = S波倒计时;
+                const _hasAudio = (_n >= 1 && _n <= 10) || (_n >= 12 && _n <= 30 && _n % 2 === 0) || (_n >= 40 && _n <= 100 && _n % 10 === 0);
+                if (_n > 0 && _n <= 100 && _hasAudio) {
+                    playAudio(_n);
+                    const _tickType = (dingWern && dingWern !== false) ? "didi" : "di";
+                    const _delay = 700 + String(_n).length * 180;
+                    setTimeout(() => playAudioFile(audioFiles[_tickType]), _delay);
+                } else if (Object.is(_n, 0)) {
+                    playAudio("抵达");
+                } else if (_n >= -10 && _n < 0) {
+                    if (!dingWern) playAudio("ding");
+                    else if (_n == -1 || _n == -6) playAudio("wearing");
+                }
+            }
+
+            if (S波倒计时 % 10 == 0) fitWaveBounds(本地烈度);
+            if (实时时差 >= 600000 && S波倒计时 <= -10) eewCancel();
+        }, 1000);
+
+        $("#eew_Bar, #mapLegend").css("visibility", "visible");
+        if (本地烈度 > 0) addHomeToMap();
+        S波倒计时 = countdown(距离, 深度, 时差 / 1000);
+        $("#eew_countdown").text(S波倒计时);
+        if (isOneCENC && (本地烈度 == 0 || S波倒计时 > 35 || S波倒计时 < 0)) tts(null, null, null, `${震中}，${震级}级，本地烈度${本地烈度}度`);
+        else if (isOneCENC && S波倒计时 > 0) toastr.warning("时间紧迫，请立即采取措施！", "请注意");
+        S波倒计时 = null;
+        setTimeout(() => fitWaveBounds(本地烈度), 1000);
+    } else {
+        console.log(`[eew] 预警发震时间超过5分钟，预警信息无效。调用请输入 => eew("${类型}", "${currentTimeDisplay(发震时间)}", "${震中}", ${lat}, ${lon}, ${震级}, ${多少报}, ${最大烈度}, ${深度}, ${最终})`);
+    }
+}
+
+function eewCancel() {
+    $("#eew_Bar, #mapLegend").css("visibility", "hidden");
+    clearInterval(更新秒数);
+    更新秒数 = null;
+    eewBounds = false;
+    twSta = false;
+    scSta = false;
+    S波倒计时 = null;
+    setTimeout(() => {
+        try { if (maxIntmarker) maxIntmarker.destroy(); } catch(e){}
+        try { if (epicenteral) epicenteral.destroy(); } catch(e){}
+        try { if (psWaveCircle) psWaveCircle.destroy(); } catch(e){}
+        maxIntmarker = null;
+        epicenteral = null;
+        psWaveCircle = null;
+    }, 1000);
+    easeTo();
+}
+
+function countdown(distance, depth, ctime) {
+    depth = depth ?? 10;
+    const cds = HEQC.getCountDownSeconds(depth, distance),
+        countdowns = cds - ctime;
+    return Math.floor(countdowns);
+    // parseInt((distance + depth) / 4 - ctime);
+}
+
+function calcWaveDistance(isPWave, depth, time) {
+    depth = depth ?? 10;
+    const {
+        depths,
+        distances
+    } = travelTimes;
+    const data = isPWave ? travelTimes.p_times : travelTimes.s_times;
+
+    // 使用二分查找找到合适的深度索引
+    let depthIndex = binarySearch(depths, depth);
+
+    const times = data[depthIndex];
+    const timesLength = times.length;
+
+    // 如果时间小于等于第一个时间点，直接返回结果
+    if (time <= times[0]) {
+        const reach = times[0] - time;
+        const waveType = isPWave ? "P" : "S";
+        toastr.info(`距离该波到达地表还有 ${reach}s`, `${waveType}波还没到地表`);
+        console.log(`[计算波的半径] ${waveType}波还没到地表 => 距离到达地表还有 ${reach}s`);
+        return 0;
+    }
+
+    // 使用二分查找找到合适的时间索引
+    let timeIndex = binarySearch(times, time);
+
+    // 计算距离
+    const k = (distances[timeIndex] - distances[timeIndex - 1]) / (times[timeIndex] - times[timeIndex - 1]);
+    const b = distances[timeIndex] - k * times[timeIndex];
+    const distance = k * time + b;
+
+    return distance;
+}
+
+// 二分查找函数
+function binarySearch(arr, target) {
+    let left = 0;
+    let right = arr.length - 1;
+
+    while (left <= right) {
+        const mid = Math.floor((left + right) / 2);
+        if (arr[mid] === target) return mid;
+        else if (arr[mid] < target) left = mid + 1;
+        else right = mid - 1;
+    }
+
+    // 返回最接近但不超过目标值的索引
+    return left - 1;
+}
+
+const MAX_DIFF = 50000;
+const 动画总时长 = 1000; // 毫秒，固定1秒走完过渡，不受屏幕帧率影响
+
+function setSmoothRadius(psWaveCircle, pWaveRadius, sWaveRadius, centers, sWaveStyle) {
+    if (!psWaveCircle) {
+        console.log(`[平滑震波] psWaveCircle 不存在`);
+        return;
+    }
+
+    const geometries = psWaveCircle.getGeometries();
+    const pWave起始半径 = geometries[0].radius;
+    const sWave起始半径 = geometries[1].radius;
+
+    const pWave增量 = pWaveRadius - pWave起始半径;
+    const sWave增量 = sWaveRadius - sWave起始半径;
+
+    // 如果差值太大，直接设置目标半径而不进行平滑过渡
+    if (Math.abs(pWave增量) > MAX_DIFF || Math.abs(sWave增量) > MAX_DIFF) {
+        psWaveCircle.setGeometries([
+            { styleId: "pWave", center: centers, radius: pWaveRadius },
+            { styleId: sWaveStyle, center: centers, radius: sWaveRadius }
+        ]);
+        return;
+    }
+
+    const 起始时间 = performance.now();
+
+    const updateRadius = () => {
+        const 经过毫秒 = performance.now() - 起始时间;
+        let t = 经过毫秒 / 动画总时长; // 0 ~ 1
+        if (t > 1) t = 1;
+
+        const 当前P波半径 = pWave起始半径 + pWave增量 * t;
+        const 当前S波半径 = sWave起始半径 + sWave增量 * t;
+
+        if (psWaveCircle) {
+            psWaveCircle.setGeometries([
+                { styleId: "pWave", center: centers, radius: 当前P波半径 },
+                { styleId: sWaveStyle, center: centers, radius: 当前S波半径 }
+            ]);
+        }
+
+        if (t < 1) {
+            requestAnimationFrame(updateRadius);
+        }
+    };
+
+    requestAnimationFrame(updateRadius);
+}
+
+function calcHomeMaxInt(震级, 距离) {
+    let 本地烈度 = ((震级 * 1.363) + 2.941) - (Math.log(距离 + 7.0) * 1.494);
+    // 本地烈度可视化
+    本地烈度 = 本地烈度 < 0 ? "0.0" : 本地烈度 >= 0 && 本地烈度 < 12 ? 本地烈度.toFixed(1) : 本地烈度 >= 12 ? "12" : null;
+    return 本地烈度;
+}
+
+function locteMaxint(lon, lat, magnitude) {
+    if (maxIntmarker) {
+        maxIntmarker.destroy();
+        maxIntmarker = null;
+    }
+
+    let distanceGround = Math.exp(((magnitude * 1.363) + 2.941) / 1.494) - 7.0; // 受灾区域
+    let geometries = []; // 用于存储所有标记的几何信息
+
+    for (let i = 0; i < locte.data.length; i++) {
+        let Longround = locte.data[i].longitude;
+        let Latground = locte.data[i].latitude;
+        let groundDistance = getDistance(lat, lon, Latground, Longround); // 与震中的距离
+        // 城市是否在受灾区域里?在的话就标记:不在的话我没标记啊哈哈哈哈
+        if (groundDistance < distanceGround) {
+            geometries.push(createGeometry(Longround, Latground, magnitude, groundDistance));
+        }
+    }
+
+    if (geometries.length > 0) addIntToMap(geometries);
+}
+
+function createGeometry(Longround, Latground, magnitude, groundDistance) {
+    let maxInt = calcHomeMaxInt(magnitude, groundDistance);
+    return {
+        "id": "markerInt_" + Longround + "_" + Latground,
+        "styleId": "markerInt_" + parseInt(maxInt), // 根据 maxInt 生成不同的 styleId
+        "position": new TMap.LatLng(Latground, Longround),
+        "properties": {
+            "title": "烈度" + parseInt(maxInt)
+        }
+    };
+}
+
+function addIntToMap(geometries) {
+    let maxInt = Math.max(...geometries.map(geo => parseInt(geo.styleId.split("_")[1])));
+    let styles = {};
+    for (let i = 0; i <= maxInt; i++) {
+        styles["markerInt_" + i] = new TMap.MarkerStyle({
+            "width": 24,
+            "height": 24,
+            "anchor": {
+                x: 12,
+                y: 12
+            },
+            "src": `./img/${i}.png`
+        });
+    }
+
+    maxIntmarker = new TMap.MultiMarker({
+        map: map,
+        styles: styles,
+        geometries: geometries
+    });
+}
+
+// 设置代码
+let settingsIcon = document.getElementById("settings-icon");
+let settingsBox = document.getElementById("settings-box");
+let saveButton = document.getElementById("save-settings");
+let cancelButton = document.getElementById("cancel-settings");
+let longitudeInput = document.getElementById("longitude");
+let latitudeInput = document.getElementById("latitude");
+let locationInput = document.getElementById("location");
+
+function openSettings() {
+    settingsIcon.classList.add("active");
+    settingsBox.classList.add("active");
+    longitudeInput.value = localStorage.getItem("longitude");
+    latitudeInput.value = localStorage.getItem("latitude");
+    locationInput.value = localStorage.getItem("location");
+}
+
+function closeSettings() {
+    settingsIcon.classList.remove("active");
+    settingsBox.classList.remove("active");
+}
+
+settingsIcon.addEventListener("click", function () {
+    hideTooltipAndReset(settingsIcon);
+    if (settingsBox.classList.contains("active")) {
+        closeSettings();
+    } else {
+        openSettings();
+    }
+});
+
+saveButton.addEventListener("click", function () {
+    let longitudeValue = longitudeInput.value.trim();
+    let latitudeValue = latitudeInput.value.trim();
+    let locationValue = locationInput.value.trim();
+
+    if (longitudeValue === "" || latitudeValue === "" || locationValue === "") {
+        toastr.warning("请填写完整信息");
+        return;
+    }
+
+    if (locationValue.length > 7) {
+        toastr.warning("地名别太详细了，会超框的...XX市XX区/县 就够了");
+        return;
+    }
+
+    let longitudeFloat = parseFloat(longitudeValue);
+    let latitudeFloat = parseFloat(latitudeValue);
+    if (isNaN(longitudeFloat) || isNaN(latitudeFloat) || longitudeFloat < -180 || longitudeFloat > 180 ||
+        latitudeFloat < -90 || latitudeFloat > 90) {
+        toastr.warning("请填写正确的经纬度");
+        return;
+    }
+
+    localStorage.setItem("longitude", longitudeValue);
+    localStorage.setItem("latitude", latitudeValue);
+    localStorage.setItem("location", locationValue);
+    homeLat = localStorage.getItem("latitude");
+    homeLon = localStorage.getItem("longitude");
+    homeLocte = localStorage.getItem("location");
+    addHomeToMap();
+    console.log(`[设置] 已设置新的家 => 纬度:${homeLat} 经度:${homeLon} 地名:${homeLocte}`);
+    closeSettings();
+    if (eewBounds) location.reload();
+});
+
+cancelButton.addEventListener("click", function () {
+    closeSettings();
+});
+
+document.addEventListener("click", function (event) {
+    if (!event.target.closest("#settings-container")) {
+        closeSettings();
+    }
+});
+
+function addHomeToMap() {
+    if (homeMarker !== null) {
+        homeMarker.setMap(null);
+        homeMarker = null;
+    }
+
+    homeMarker = new TMap.MultiMarker({
+        map: map,
+        styles: {
+            "marker": new TMap.MarkerStyle({
+                "width": 25,
+                "height": 25,
+                "anchor": {
+                    x: 12.5,
+                    y: 12.5
+                }, // 描点位置
+                "src": "./img/home_awa.svg"
+            })
+        },
+
+        geometries: [{
+            "id": "demo",
+            "styleId": "marker",
+            "position": new TMap.LatLng(homeLat, homeLon),
+            "properties": {
+                "title": "marker"
+            }
+        }]
+    })
+}
+
+addHomeToMap();
+
+function getWaveBounds(latitude, longitude, radius) {
+    // 地球半径，单位为米
+    const earthRadius = 6371e3;
+
+    // 转换为弧度
+    const lat = latitude * Math.PI / 180;
+    const lon = longitude * Math.PI / 180;
+
+    // 计算半径对应的角度（弧度）
+    const angularDistance = radius / earthRadius;
+
+    // 计算东北角坐标
+    const northeastLat = Math.asin(Math.sin(lat) * Math.cos(angularDistance) +
+        Math.cos(lat) * Math.sin(angularDistance) * Math.cos(0));
+    const northeastLon = lon + Math.atan2(Math.sin(0) * Math.sin(angularDistance) * Math.cos(lat),
+        Math.cos(angularDistance) - Math.sin(lat) * Math.sin(northeastLat));
+
+    // 计算西南角坐标
+    const southwestLat = Math.asin(Math.sin(lat) * Math.cos(angularDistance) +
+        Math.cos(lat) * Math.sin(angularDistance) * Math.cos(Math.PI));
+    const southwestLon = lon + Math.atan2(Math.sin(Math.PI) * Math.sin(angularDistance) * Math.cos(lat),
+        Math.cos(angularDistance) - Math.sin(lat) * Math.sin(southwestLat));
+
+    // 转换回角度
+    const northeast = {
+        latitude: northeastLat * 180 / Math.PI,
+        longitude: northeastLon * 180 / Math.PI
+    };
+
+    const southwest = {
+        latitude: southwestLat * 180 / Math.PI,
+        longitude: southwestLon * 180 / Math.PI
+    };
+
+    // 处理超出范围的问题
+    northeast.latitude = Math.min(90, Math.max(-90, northeast.latitude));
+    northeast.longitude = ((northeast.longitude + 540) % 360) - 180;
+    southwest.latitude = Math.min(90, Math.max(-90, southwest.latitude));
+    southwest.longitude = ((southwest.longitude + 540) % 360) - 180;
+
+    return {
+        northeast,
+        southwest
+    };
+}
+
+function fitWaveBounds(localInt = null) {
+    let pWavelat = psWaveCircle.geometries[0].center.lat,
+        pWavelon = psWaveCircle.geometries[0].center.lng,
+        pWaveradius = psWaveCircle.geometries[0].radius,
+        Bounds = getWaveBounds(pWavelat, pWavelon, pWaveradius),
+        easeop = localInt > 0 ? 0 : 5000;
+
+    map.fitBounds(
+        new TMap.LatLngBounds(
+            new TMap.LatLng(Bounds.southwest.latitude - 1, Bounds.southwest.longitude - 1),
+            new TMap.LatLng(Bounds.northeast.latitude + 1, Bounds.northeast.longitude + 1)
+        ), {
+        ease: {
+            duration: easeop
+        }
+    }
+    );
+}
+
+const audioFiles = {
+    "alert": "./audio/alert.wav",
+    "更新": "./audio/eew update.wav",
+    "ding": "./audio/ding.ogg",
+    "wearing": "./audio/wearing.wav",
+    "抵达": "./audio/arrive.mp3",
+    "didi": "./audio/didi.mp3",
+    "di": "./audio/di.mp3"
+};
+
+const digitAudioFiles = {
+    "0": "./audio/0.mp3",
+    "1": "./audio/1.mp3",
+    "2": "./audio/2.mp3",
+    "3": "./audio/3.mp3",
+    "4": "./audio/4.mp3",
+    "5": "./audio/5.mp3",
+    "6": "./audio/6.mp3",
+    "7": "./audio/7.mp3",
+    "8": "./audio/8.mp3",
+    "9": "./audio/9.mp3",
+    "10": "./audio/10.mp3",
+    "12": "./audio/12.mp3",
+    "14": "./audio/14.mp3",
+    "16": "./audio/16.mp3",
+    "18": "./audio/18.mp3",
+    "20": "./audio/20.mp3",
+    "22": "./audio/22.mp3",
+    "24": "./audio/24.mp3",
+    "26": "./audio/26.mp3",
+    "28": "./audio/28.mp3",
+    "30": "./audio/30.mp3",
+    "40": "./audio/40.mp3",
+    "50": "./audio/50.mp3",
+    "60": "./audio/60.mp3",
+    "70": "./audio/70.mp3",
+    "80": "./audio/80.mp3",
+    "90": "./audio/90.mp3",
+    "100": "./audio/100.mp3"
+};
+
+let isSpeaking = false;
+
+function playAudio(number) {
+    if (typeof number === "string" && audioFiles[number]) {
+        playAudioFile(audioFiles[number]);
+        return;
+    }
+
+    if (isSpeaking && number % 10 !== 0) return; // 避免在tts时播报其他的
+
+    if (typeof number !== "number" || isNaN(number)) {
+        console.error(`[音频播放] 输入的数字无效 => ${number}`);
+        return;
+    }
+
+    let numberStr = number.toString();
+
+    if (numberStr.length === 1) playSingleDigit(numberStr);
+    else if (numberStr.length === 2 || numberStr === "100") playTwoDigits(numberStr);
+    else console.error(`[音频播放] 发生了不可能发生的错误 -> 怎么回事？`);
+}
+
+function playAudioFile(audioFile) {
+    const audio = new Audio(audioFile);
+    audio.play();
+}
+
+function playSingleDigit(digit) {
+    if (digitAudioFiles[digit]) {
+        playAudioFile(digitAudioFiles[digit]);
+    } else {
+        console.error(`[音频播放-单数字] 未找到数字 ${digit} 的音频文件。`);
+    }
+}
+
+function playTwoDigits(numberStr) {
+    const number = parseInt(numberStr, 10);
+
+    if (number >= 10 && number < 30) {
+        if (number % 2 === 0) playAudioFile(digitAudioFiles[numberStr]);
+        else if (dingWern) playWarningAudio(dingWern);
+    } else if (number >= 30) {
+        if (number % 10 === 0) playAudioFile(digitAudioFiles[numberStr]);
+        else if (dingWern) dingWernTts();
+    } else {
+        console.error(`[音频播放-双数字] 未找到数字 ${digit} 的音频文件。`);
+    }
+}
+
+function playWarningAudio(warningType) {
+    const warnAudio = warningType === "橙色预警" || warningType === "红色预警" ? "didi" : "di";
+    playAudioFile(audioFiles[warnAudio]);
+}
+
+function dingWernTts() {
+    if (typeof window._lastEewText === "string" && window._lastEewText) {
+        tts(null, null, null, window._lastEewText);
+    } else {
+        tts(null, null, null, "地震预警，请注意避险");
+    }
+}
+
+function tts(biaoti, location, magnitude, cenc = null) {
+    isSpeaking = true;
+    let textToSpeak = (location !== null) ? (biaoti + "，" + location + magnitude + "级") : cenc;
+    let utterance = new SpeechSynthesisUtterance(textToSpeak);
+    utterance.onend = function () {
+        isSpeaking = false;
+    };
+    window.speechSynthesis.speak(utterance);
+}
+
+
+// ===== 其他设置（左右开关，关闭立即生效） =====
+(function(){
+    const KEY_CD = "opt_countdown";
+    const KEY_NUM = "opt_num_style";
+
+    function applyCountdown(on){
+        const box = document.getElementById("countdown-box");
+        if (box) box.style.display = on ? "" : "none";
+    }
+
+    function applyNumStyle(){
+        window._forceCencRedraw = true;
+        try { _lastCencSig = null; } catch(e){}
+        if (typeof displayCencList === "function" && typeof cencEventList !== "undefined" && cencEventList.length) {
+            displayCencList();
+        }
+    }
+
+    function loadOpts(){
+        const cd = localStorage.getItem(KEY_CD) !== "0";
+        const num = localStorage.getItem(KEY_NUM) !== "0";
+        const elCd = document.getElementById("opt-countdown");
+        const elNum = document.getElementById("opt-num-style");
+        if (elCd) elCd.checked = cd;
+        if (elNum) elNum.checked = num;
+        applyCountdown(cd);
+    }
+
+    document.addEventListener("change", function(e){
+        const t = e.target;
+        if (!t) return;
+        if (t.id === "opt-countdown") {
+            localStorage.setItem(KEY_CD, t.checked ? "1" : "0");
+            applyCountdown(t.checked);
+        } else if (t.id === "opt-num-style") {
+            localStorage.setItem(KEY_NUM, t.checked ? "1" : "0");
+            applyNumStyle();
+        }
+    });
+
+    function updateCountdown(){
+        const el = document.getElementById("countdown-hand");
+        if (!el) return;
+        const now = new Date();
+        const nextYear = new Date(now.getFullYear() + 1, 0, 1, 0, 0, 0);
+        const diff = nextYear - now;
+        if (diff <= 0){ el.textContent = "新年快乐"; return; }
+        const d = Math.floor(diff / 86400000);
+        const h = Math.floor(diff % 86400000 / 3600000);
+        const m = Math.floor(diff % 3600000 / 60000);
+        const sec = Math.floor(diff % 60000 / 1000);
+        el.textContent = `跨年 ${d}天 ${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(sec).padStart(2,"0")}`;
+    }
+    setInterval(updateCountdown, 1000);
+    updateCountdown();
+
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", loadOpts);
+    else loadOpts();
+})();
+
+
+// 设置面板标签切换
+(function(){
+    function bindTabs(){
+        const tabs = document.getElementById("settings-tabs");
+        if (!tabs) { setTimeout(bindTabs, 300); return; }
+        tabs.addEventListener("click", function(e){
+            const btn = e.target.closest(".settings-tab");
+            if (!btn) return;
+            document.querySelectorAll(".settings-tab").forEach(b => b.classList.remove("active"));
+            document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+            btn.classList.add("active");
+            const panel = document.getElementById(btn.dataset.tab || btn.getAttribute("data-tab"));
+            if (panel) panel.classList.add("active");
+        });
+    }
+    bindTabs();
+})();
+
+
+window.simStart = function(){
+    try {
+        const lon = parseFloat(document.getElementById("sim-lon").value);
+        const lat = parseFloat(document.getElementById("sim-lat").value);
+        const mag = parseFloat(document.getElementById("sim-mag").value);
+        let dep = parseFloat(document.getElementById("sim-depth").value);
+        if (isNaN(dep) || !isFinite(dep)) dep = 10;
+        const place = (document.getElementById("location").value || "").trim() || "模拟地震";
+        if (isNaN(lon) || isNaN(lat)) { toastr.error("请填写经度、纬度", "模拟错误"); return; }
+        if (isNaN(mag)) { toastr.error("请填写震级", "模拟错误"); return; }
+        window._eewSourceName = "模拟源";
+        eew("cea", Date.now(), place, lat, lon, mag, 1, null, dep, false, true);
+        toastr.success("已发布模拟预警", "模拟");
+    } catch (err) {
+        console.error("[模拟] 失败", err);
+        toastr.error("模拟发布失败：" + err.message, "模拟错误");
+    }
+};
+
+(function(){
+    function bindSim(){
+        const btn = document.getElementById("sim-start");
+        if (!btn) { setTimeout(bindSim, 300); return; }
+        btn.addEventListener("click", window.simStart);
+    }
+    bindSim();
+})();
